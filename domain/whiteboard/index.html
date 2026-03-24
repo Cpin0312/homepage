@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>フローチャートエディタ</title>
+<style>
+  body { margin:0; font-family:sans-serif; background:#f7f7f7; overflow-x:hidden; }
+  .toolbar { background:#333; color:white; padding:8px; }
+  .toolbar button { margin-right:6px; cursor:pointer; }
+  .stage { position:relative; width:100vw; height:calc(100vh - 80px); border:1px solid #ccc; }
+  
+  .obj {
+    position:absolute;
+    user-select:none;
+    cursor:move;
+    transform-origin:center center;
+    color:black;
+    font-weight:bold;
+    background:white;
+  }
+
+  /* 四角・丸・付箋 → 中央に文字 */
+  .rect, .circle, .sticky {
+    display:flex;
+    align-items:center;
+    justify-content:center;
+  }
+  .rect { border:2px solid black; border-radius:6px; }
+  .circle { border:2px solid black; border-radius:50%; }
+  .sticky { border:2px solid black; background:#ffeb3b; color:black; font-weight:normal; }
+
+  /* 三角 → 文字なし、白塗り＋黒枠 */
+  .triangle {
+    width:120px;
+    height:100px;
+    background:transparent;
+  }
+  .triangle svg {
+    width:100%;
+    height:100%;
+    display:block;
+  }
+
+  /* 矢印 → 枠なし・背景なし */
+  .arrow, .arrowOneWay {
+    background:transparent;
+    border:none;
+    color:black;
+    font-size:24px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+  }
+
+  .selected { outline:2px dashed red; }
+
+  /* ガイドライン */
+  .guide-line {
+    position:absolute;
+    background:red;
+    z-index:9999;
+    pointer-events:none;
+    display:none;
+  }
+  .guide-line.vertical { width:1px; top:0; bottom:0; }
+  .guide-line.horizontal { height:1px; left:0; right:0; }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <button onclick="addObject('rect')">四角</button>
+    <button onclick="addObject('circle')">丸</button>
+    <button onclick="addObject('triangle')">三角</button>
+    <button onclick="addObject('arrow')">⇔</button>
+    <button onclick="addObject('arrowOneWay')">→</button>
+    <button onclick="addObject('sticky')">付箋</button>
+    <button onclick="rotateSelected()">↻ 回転</button>
+    <button onclick="resizeSelected('widerPlus')">⇔ 幅+</button>
+    <button onclick="resizeSelected('widerMinus')">⇔ 幅-</button>
+    <button onclick="resizeSelected('tallerPlus')">⇕ 高さ+</button>
+    <button onclick="resizeSelected('tallerMinus')">⇕ 高さ-</button>
+    <button onclick="deleteSelected()">✖ 削除</button>
+    <button onclick="saveJSON()">保存(JSON)</button>
+    <button onclick="loadJSON()">読み込み</button>
+    <input type="file" id="fileInput" accept=".json" style="display:none" />
+  </div>
+
+  <div class="stage" id="stage">
+    <div id="vline" class="guide-line vertical"></div>
+    <div id="hline" class="guide-line horizontal"></div>
+  </div>
+
+<script>
+const stage=document.getElementById("stage");
+let dragTarget=null, selected=null;
+let startPageX=0, startPageY=0, startLeft=0, startTop=0;
+let isDragging=false;
+const DRAG_THRESHOLD=3;
+const vline=document.getElementById("vline");
+const hline=document.getElementById("hline");
+
+// --- 削除 ---
+function deleteSelected(){
+  if(selected){ selected.remove(); selected=null; }
+  else { alert("対象を選択してください"); }
+}
+
+// --- オブジェクト追加 ---
+function addObject(type,text=""){
+  let el=document.createElement("div");
+  el.classList.add("obj",type);
+  el.style.left="100px"; 
+  el.style.top="100px";
+
+  if(type==="rect"){
+    el.style.width="120px"; el.style.height="60px";
+    el.innerText=text||"文字";
+  }
+  else if(type==="circle"){
+    el.style.width="80px"; el.style.height="80px";
+    el.innerText=text||"文字";
+  }
+  else if(type==="triangle"){
+    el.style.width="120px"; el.style.height="100px";
+    el.innerHTML = `
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+        <polygon points="50,0 0,100 100,100" fill="white" stroke="black" stroke-width="2"/>
+      </svg>`;
+  }
+  else if(type==="arrow"){ 
+    el.style.width="40px"; el.style.height="40px";
+    el.innerText="⇔"; 
+  }
+  else if(type==="arrowOneWay"){ 
+    el.style.width="40px"; el.style.height="40px";
+    el.innerText="→"; 
+  }
+  else if(type==="sticky"){ 
+    el.style.width="100px"; el.style.height="60px";
+    el.innerText=text||"文字"; 
+  }
+
+  stage.appendChild(el);
+}
+
+// --- 選択処理 ---
+function selectObject(el){
+  if(selected) selected.classList.remove("selected");
+  selected=el;
+  if(selected) selected.classList.add("selected");
+}
+
+// --- 回転 ---
+function getCurrentRotation(el){
+  let st=window.getComputedStyle(el,null);
+  let tr=st.getPropertyValue("transform");
+  if(tr==="none") return 0;
+  let values=tr.split('(')[1].split(')')[0].split(',');
+  let a=values[0], b=values[1];
+  return Math.atan2(b,a);
+}
+function rotateSelected(){
+  if(!selected) return alert("対象を選択してください");
+  let current=getCurrentRotation(selected);
+  let newAngle=current+Math.PI/2;
+  selected.style.transform=`rotate(${newAngle}rad)`;
+}
+
+// --- リサイズ ---
+function resizeSelected(mode){
+  if(!selected) return alert("対象を選択してください");
+  let w=selected.offsetWidth, h=selected.offsetHeight;
+  if(mode==="widerPlus")  { w+=10; selected.style.width=w+"px"; }
+  if(mode==="tallerPlus") { h+=10; selected.style.height=h+"px"; }
+  if(mode==="widerMinus"){ w=Math.max(10,w-10); selected.style.width=w+"px"; }
+  if(mode==="tallerMinus"){ h=Math.max(10,h-10); selected.style.height=h+"px"; }
+}
+
+// --- ダブルクリックで編集（四角・丸・付箋のみ） ---
+stage.addEventListener("dblclick",e=>{
+  let target=e.target.closest(".obj");
+  if(!target) return;
+  if(target.classList.contains("rect") || target.classList.contains("circle") || target.classList.contains("sticky")){
+    let oldText=target.innerText;
+    let input=document.createElement("input");
+    input.type="text";
+    input.value=oldText;
+    input.style.width="90%";
+    target.innerHTML="";
+    target.appendChild(input);
+    input.focus();
+    input.onblur=()=>{ target.innerText=input.value||oldText; };
+  }
+});
+
+// --- 移動処理＋スナップ ---
+stage.addEventListener("mousedown", e=>{
+  if(e.target.classList.contains("obj") || e.target.closest(".obj")){
+    dragTarget=e.target.closest(".obj");
+    startPageX=e.pageX; startPageY=e.pageY;
+    startLeft=parseInt(dragTarget.style.left)||0;
+    startTop=parseInt(dragTarget.style.top)||0;
+    isDragging=false;
+    selectObject(dragTarget);
+  } else { selectObject(null); }
+});
+
+stage.addEventListener("mousemove", e=>{
+  if(dragTarget){
+    let dx=e.pageX-startPageX, dy=e.pageY-startPageY;
+    if(!isDragging && (Math.abs(dx)>DRAG_THRESHOLD || Math.abs(dy)>DRAG_THRESHOLD)){ 
+      isDragging=true; 
+    }
+    if(isDragging){
+      let newLeft=startLeft+dx, newTop=startTop+dy;
+      dragTarget.style.left=newLeft+"px";
+      dragTarget.style.top=newTop+"px";
+
+      // --- ガイドライン判定 (中心 + left/top + right/bottom)
+      let tolerance=5;
+      let myLeft=newLeft;
+      let myTop=newTop;
+      let myRight=newLeft+dragTarget.offsetWidth;
+      let myBottom=newTop+dragTarget.offsetHeight;
+      let myCenterX=newLeft+dragTarget.offsetWidth/2;
+      let myCenterY=newTop+dragTarget.offsetHeight/2;
+
+      let snapX=null, snapY=null;
+      stage.querySelectorAll(".obj").forEach(el=>{
+        if(el!==dragTarget){
+          let otherLeft=parseInt(el.style.left)||0;
+          let otherTop=parseInt(el.style.top)||0;
+          let otherRight=otherLeft+el.offsetWidth;
+          let otherBottom=otherTop+el.offsetHeight;
+          let otherCX=otherLeft+el.offsetWidth/2;
+          let otherCY=otherTop+el.offsetHeight/2;
+
+          if(Math.abs(myCenterX-otherCX)<=tolerance) snapX=otherCX;
+          if(Math.abs(myLeft-otherLeft)<=tolerance) snapX=otherLeft;
+          if(Math.abs(myRight-otherRight)<=tolerance) snapX=otherRight;
+
+          if(Math.abs(myCenterY-otherCY)<=tolerance) snapY=otherCY;
+          if(Math.abs(myTop-otherTop)<=tolerance) snapY=otherTop;
+          if(Math.abs(myBottom-otherBottom)<=tolerance) snapY=otherBottom;
+        }
+      });
+
+      if(snapX!==null){
+        vline.style.left=snapX+"px"; vline.style.display="block";
+        dragTarget.style.left=(snapX-dragTarget.offsetWidth/2)+"px";
+      } else { vline.style.display="none"; }
+      if(snapY!==null){
+        hline.style.top=snapY+"px"; hline.style.display="block";
+        dragTarget.style.top=(snapY-dragTarget.offsetHeight/2)+"px";
+      } else { hline.style.display="none"; }
+    }
+  }
+});
+
+stage.addEventListener("mouseup", ()=>{
+  dragTarget=null; isDragging=false;
+  vline.style.display="none"; hline.style.display="none";
+});
+
+// --- JSON 保存 ---
+function saveJSON(){
+  let data=[];
+  stage.querySelectorAll(".obj").forEach(el=>{
+    let type=[...el.classList].find(c=>
+      c!=="obj" && c!=="selected"
+    );
+    let text=(el.classList.contains("rect") || el.classList.contains("circle") || el.classList.contains("sticky"))
+              ? el.innerText : "";
+    data.push({
+      type:type,
+      left:el.style.left,
+      top:el.style.top,
+      width:el.style.width,
+      height:el.style.height,
+      text:text
+    });
+  });
+  let blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
+  let a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download="flow.json";
+  a.click();
+}
+
+// --- JSON 読み込み ---
+function loadJSON(){
+  document.getElementById("fileInput").click();
+}
+document.getElementById("fileInput").addEventListener("change",function(){
+  const file=this.files[0];
+  if(!file) return;
+  const reader=new FileReader();
+  reader.onload=e=>{
+    try{
+      let arr=JSON.parse(e.target.result);
+      stage.innerHTML='<div id="vline" class="guide-line vertical"></div><div id="hline" class="guide-line horizontal"></div>';
+      arr.forEach(item=>{
+        addObject(item.type,item.text);
+        let el=stage.lastChild;
+        el.style.left=item.left;
+        el.style.top=item.top;
+        el.style.width=item.width;
+        el.style.height=item.height;
+      });
+    }catch(err){ alert("JSON読み込みエラー"); }
+  };
+  reader.readAsText(file);
+});
+</script>
+</body>
+</html>
